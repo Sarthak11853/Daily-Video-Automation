@@ -420,17 +420,59 @@ class Pipeline:
             return f"🔁 Regenerated → {res.get('status')} (video #{res.get('video_id')})"
         return f"unknown action {action}"
 
+    def republish(self, video_id: int | None = None) -> str:
+        """Retry publishing (after fixing a login). Without an id: the newest video that isn't fully published."""
+        if video_id is None:
+            row = self.db.one("SELECT id FROM videos WHERE status IN ('approved','publishing') ORDER BY id DESC LIMIT 1")
+            if not row:
+                return "There's no video waiting to be published. 👍"
+            video_id = row["id"]
+        v = self.db.get_video(video_id)
+        if not v:
+            return f"Video #{video_id} not found."
+        if v["status"] == "published":
+            return f"#{video_id} is already published on all platforms. 👍"
+        if v["status"] not in ("approved", "publishing"):
+            return f"#{video_id} is '{v['status']}', so there's nothing to publish yet."
+        self.db.transition_video(video_id, ("publishing",), "approved")
+        return self.publish_approved(video_id)
+
+    def resend_pending(self) -> str:
+        """Send again whatever is waiting for the user (prompts, caption request, approval)."""
+        rows = self.db.query("SELECT id, status FROM videos WHERE status IN "
+                             "('awaiting_approval','awaiting_footage','awaiting_caption','approved') ORDER BY id")
+        if not rows:
+            return "Nothing is waiting for you. 🎉"
+        for v in rows:
+            if v["status"] == "awaiting_footage":
+                self.send_prompt_package(v["id"])
+            elif v["status"] == "awaiting_approval":
+                self.send_for_approval(v["id"])
+            elif v["status"] == "awaiting_caption" and self.telegram:
+                from .approval.telegram import Telegram
+                self.telegram.send_message(f"✍️ #{v['id']} is waiting for your caption. Send it as a text message.",
+                                           reply_markup=Telegram.caption_keyboard(v["id"]))
+        unpublished = [str(v["id"]) for v in rows if v["status"] == "approved"]
+        tail = (f"\nNot yet published (fix the login, then /publish): #{', #'.join(unpublished)}"
+                if unpublished else "")
+        return f"Sent again: {len(rows) - len(unpublished)} item(s).{tail}"
+
     def publish_approved(self, video_id: int) -> str:
         from .publish.manager import Publisher
         results = (self._publisher or Publisher(self.cfg, self.db)).publish(video_id)
         lines = [f"🚀 Publishing #{video_id}:"]
         for p, r in results.items():
-            lines.append(f"• {p}: {r.get('status')} {r.get('url') or ''} {r.get('error') or ''}".rstrip())
+            if r.get("status") == "published":
+                lines.append(f"• {p}: ✅ {r.get('url') or ''}".rstrip())
+            else:
+                lines.append(f"• {p}: ❌ failed")
+                lines.append(f"  👉 {r['hint']}" if r.get("hint") else f"  {str(r.get('error') or '')[:400]}")
             if p == "youtube" and r.get("privacy") == "private" and \
                     self.cfg.get("publish.youtube.privacy_status") == "public":
                 lines.append("  ⚠️ YouTube kept it PRIVATE — your API project needs Google's audit (docs/SETUP.md)")
         if any(r.get("status") != "published" for r in results.values()):
-            lines.append(f"Retry failed platforms with: dva publish {video_id}")
+            lines.append(f"After fixing it, send /publish {video_id} (or GitHub → Actions → dva → Run workflow → "
+                         f"publish-again, video id {video_id}). Already-published platforms are never re-uploaded.")
         return "\n".join(lines)
 
     # ----------------------------------------------------------------- run
@@ -544,7 +586,7 @@ class Pipeline:
         run = self.db.one("SELECT kind, run_date FROM runs WHERE id=?", (run_id,))
         cloud = bool(self.cfg.get("cloud.enabled", False))
         busy = isinstance(exc, (ProviderUnavailable, QuotaExceeded, TransientError, VerificationFailed))
-        why = ("Google's free AI (Gemini) is overloaded or out of free quota right now"
+        why = ("the free AI services (Gemini and its backups) are busy or out of free quota right now"
                if isinstance(exc, (ProviderUnavailable, QuotaExceeded)) else
                "no topic could be verified against trusted sources" if isinstance(exc, VerificationFailed)
                else "a temporary problem")

@@ -50,8 +50,11 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("approve", "reject", "regen"):
         p = sub.add_parser(name, help=f"{name} a video manually (same as the Telegram button)")
         p.add_argument("video_id", type=int)
-    p = sub.add_parser("publish", help="(re)try publishing an approved video")
-    p.add_argument("video_id", type=int)
+    p = sub.add_parser("publish", help="(re)try publishing (default: newest video not yet fully published)")
+    p.add_argument("video_id", type=int, nargs="?", default=None)
+    p.add_argument("--notify", action="store_true", help="also send the result to Telegram")
+    pn = sub.add_parser("pending", help="send again everything that's waiting for you (Telegram)")
+    pn.add_argument("--notify", action="store_true")
     p = sub.add_parser("mark-published", help="record a manual upload to stop automatic retries")
     p.add_argument("video_id", type=int)
     p.add_argument("platform", choices=["youtube", "instagram"])
@@ -59,10 +62,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("reset-publication", help="clear an 'unknown' publication state after checking manually")
     p.add_argument("video_id", type=int)
     p.add_argument("platform", choices=["youtube", "instagram"])
-    sub.add_parser("metrics", help="collect metrics for published videos")
-    sub.add_parser("report", help="print performance report")
+    me = sub.add_parser("metrics", help="collect metrics for published videos")
+    me.add_argument("--notify", action="store_true", help="also send the performance report to Telegram")
+    rp = sub.add_parser("report", help="print performance report")
+    rp.add_argument("--notify", action="store_true")
     sub.add_parser("auth-youtube", help="one-time YouTube OAuth consent")
-    sub.add_parser("doctor", help="check tools, credentials and quotas")
+    dc = sub.add_parser("doctor", help="check tools, credentials and quotas")
+    dc.add_argument("--notify", action="store_true", help="also send the result to Telegram")
     sub.add_parser("telegram-whoami", help="print chat ids that messaged the bot")
     nt = sub.add_parser("notify", help="send a Telegram message (used by n8n error branch)")
     nt.add_argument("text")
@@ -152,9 +158,15 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd in ("approve", "reject", "regen"):
         print(pipe.decide(args.video_id, args.cmd))
     elif args.cmd == "publish":
-        from .publish.manager import Publisher
-        db.transition_video(args.video_id, ("publishing",), "approved")
-        print(json.dumps(Publisher(cfg, db).publish(args.video_id), indent=2))
+        msg = pipe.republish(args.video_id)
+        print(msg)
+        if args.notify:
+            pipe.notify(msg)
+    elif args.cmd == "pending":
+        msg = pipe.resend_pending()
+        print(msg)
+        if args.notify:
+            pipe.notify(msg)
     elif args.cmd == "mark-published":
         from .core.db import utcnow
         pub = db.claim_publication(args.video_id, args.platform)
@@ -170,9 +182,14 @@ def main(argv: list[str] | None = None) -> int:
         from .publish.instagram import Instagram
         from .publish.youtube import YouTube
         print(f"collected {collect(cfg, db, YouTube(cfg), Instagram(cfg, db))} snapshots")
+        if args.notify:
+            from .analytics.collector import report
+            pipe.notify("📊 Performance\n" + report(db))
     elif args.cmd == "report":
         from .analytics.collector import report
         print(report(db))
+        if args.notify:
+            pipe.notify("📊 Performance\n" + report(db))
     elif args.cmd == "auth-youtube":
         from .publish.youtube import YouTube
         YouTube(cfg).authorize()
@@ -185,8 +202,16 @@ def main(argv: list[str] | None = None) -> int:
             m = u.get("message") or {}
             print(m.get("chat", {}).get("id"), m.get("from", {}).get("username"), m.get("text"))
     elif args.cmd == "doctor":
+        import contextlib
+        import io
         from .doctor import doctor
-        return doctor(pipe)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = doctor(pipe)
+        print(buf.getvalue())
+        if args.notify:
+            pipe.notify("🩺 Health check\n" + buf.getvalue())
+        return code
     elif args.cmd == "notify":
         pipe.notify(args.text)
     elif args.cmd == "cleanup":

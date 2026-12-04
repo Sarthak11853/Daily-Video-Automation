@@ -80,16 +80,35 @@ def test_same_file_not_registered_twice(cfg, db, tmp_path):
     assert db.sha_exists_published("same")
 
 
-def test_crash_state_is_not_blindly_retried(cfg, db, tmp_path):
+def test_upload_that_never_started_is_retried_safely(cfg, db, tmp_path):
     vid = _video(db, tmp_path)
     pubrow = db.claim_publication(vid, "youtube")
-    db.update_publication(pubrow["id"], status="uploading")  # crashed before session stored
+    db.update_publication(pubrow["id"], status="uploading")  # crashed before any upload session existed
     yt = FakeYT()
-    p = Publisher(cfg, db, yt, FakeIG())
-    with pytest.raises(DuplicateUpload):
-        p._one("youtube", vid, "s1", tmp_path / "s1.mp4", json.loads(db.get_video(vid)["metadata_json"]))
-    assert yt.uploads == 0
-    assert db.get_publication(vid, "youtube")["status"] == "unknown"
+    res = Publisher(cfg, db, yt, FakeIG()).publish(vid)
+    assert res["youtube"]["status"] == "published" and yt.uploads == 1
+
+
+def test_login_failure_explained_and_retry_works(cfg, db, tmp_path):
+    import requests
+
+    class NoChannelYT(FakeYT):
+        def upload(self, path, meta, session=None, on_session=None):
+            raise requests.HTTPError('HTTP 401 ... "reason": "youtubeSignupRequired"')
+
+    class BadTokenIG(FakeIG):
+        def create_container(self, caption):
+            from dva.core.errors import PublishError
+            raise PublishError("Instagram container failed: {'message': 'Invalid OAuth access token - "
+                               "Cannot parse access token', 'code': 190}")
+
+    vid = _video(db, tmp_path)
+    res = Publisher(cfg, db, NoChannelYT(), BadTokenIG()).publish(vid)
+    assert "no YouTube channel" in res["youtube"]["hint"]
+    assert "IGAA" in res["instagram"]["hint"]
+    assert db.get_publication(vid, "youtube")["status"] == "failed"      # not stuck: can be retried
+    res = Publisher(cfg, db, FakeYT(), FakeIG()).publish(vid)             # after fixing the logins
+    assert res["youtube"]["status"] == "published" and res["instagram"]["status"] == "published"
 
 
 def test_unapproved_video_cannot_publish(cfg, db, tmp_path):
