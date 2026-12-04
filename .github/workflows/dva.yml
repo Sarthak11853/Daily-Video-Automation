@@ -11,9 +11,22 @@ on:
   workflow_dispatch:                 # "Run workflow" button (works from the GitHub phone app too)
     inputs:
       command:
-        description: "poll (normal pass) | run (new topic now) | metrics"
+        description: "What should the robot do now?"
+        type: choice
         default: poll
-        required: true
+        options:
+          - poll              # normal check: your Telegram messages / videos, Drive inbox, 9 AM topic, reminders
+          - new-topic         # find a new topic and send prompts right now
+          - publish-again     # retry publishing a video (after fixing a login); uses video_id if given
+          - resend-pending    # send again whatever is waiting for you
+          - health-check      # test all logins (YouTube, Instagram, AI) and report on Telegram
+          - metrics-report    # collect views/likes now and send the report on Telegram
+          - run               # (old name of new-topic)
+          - metrics           # (old name of metrics-report)
+      video_id:
+        description: "Video number, only for publish-again (empty = newest unpublished)"
+        required: false
+        default: ""
 
 permissions:
   contents: write                    # to save the encrypted state on the dva-state branch
@@ -75,11 +88,18 @@ jobs:
 
       - name: Work
         if: steps.check.outputs.work == 'true' || (github.event_name == 'workflow_dispatch' && inputs.command != 'poll')
+        env:
+          COMMAND: ${{ inputs.command || 'poll' }}
+          VIDEO_ID: ${{ inputs.video_id }}
         run: |
-          case "${{ inputs.command || 'poll' }}" in
-            run)     python -m dva run --force ;;
-            metrics) python -m dva metrics ;;
-            *)       python -m dva poll ;;
+          vid="${VIDEO_ID//[^0-9]/}"
+          case "$COMMAND" in
+            run|new-topic)          python -m dva run --force ;;
+            publish-again)          python -m dva publish $vid --notify ;;
+            resend-pending)         python -m dva pending --notify ;;
+            health-check)           python -m dva doctor --notify || true ;;
+            metrics|metrics-report) python -m dva metrics --notify ;;
+            *)                      python -m dva poll ;;
           esac
 
       - name: Save state (encrypted)

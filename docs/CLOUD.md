@@ -149,6 +149,31 @@ Buttons and commands:
 Want something done immediately instead of waiting up to 10 minutes? Open the GitHub app → your repo →
 **Actions → dva → Run workflow**: `poll` handles your messages now, `run` starts a new topic.
 
+## Commands
+
+**Telegram** (handled at the next wake-up, about 10 minutes):
+
+| Send | What happens |
+|---|---|
+| your video (as a file) | published to YouTube + Instagram with the automatic caption (type a caption with it to use yours) |
+| `/new` | a new topic + prompts now |
+| `/publish` or `/publish 5` | retry publishing the newest unpublished video (or #5), e.g. after fixing a login |
+| `/pending` | send again everything that's waiting for you |
+| `/prompts 5` | send the prompts of video #5 again |
+| `/skip 5` | drop topic #5 for good |
+| `/status`, `/metrics`, `/help` | status, performance, help |
+
+**GitHub → Actions → dva → Run workflow** (runs immediately, result arrives on Telegram):
+
+| Choose | What happens |
+|---|---|
+| `poll` | normal check right now (your messages and videos, Drive inbox, 9 AM topic) |
+| `new-topic` | a new topic + prompts now |
+| `publish-again` | retry publishing; type the video number in **video_id** (empty = newest unpublished) |
+| `resend-pending` | send again everything that's waiting for you |
+| `health-check` | really tests the YouTube, Instagram and AI logins and reports what's wrong |
+| `metrics-report` | collect views/likes now and send the report |
+
 ## Part C — Safe first test
 Before the first real post, edit `config/settings.yaml` on github.com:
 - `prompt_mode.confirm_before_publish: true` (you get a preview with a **Publish** button)
@@ -160,6 +185,8 @@ After one good test, change them back.
 
 | Situation | What to do |
 |---|---|
+| "youtubeSignupRequired" | The Google login has no YouTube channel (often the channel is a Brand Account). On the Mac: `./scripts/setup_cloud.sh --reauth` and pick the **channel** on Google's account chooser. Then `/publish`. |
+| Instagram "Cannot parse access token" | The saved token is incomplete or the Facebook kind. Generate a new Instagram token (starts with `IGAA`) and update the `INSTAGRAM_ACCESS_TOKEN` secret. Then `/publish`. |
 | Bot says YouTube login failed | On any computer: `./scripts/setup_cloud.sh --reauth` (Google logins expire if you change your password, or after 6 months unused) |
 | Instagram token expired (only if the state was reset; normally it renews itself) | Generate a new token (A5) → github.com → Settings → Secrets → Actions → update `INSTAGRAM_ACCESS_TOKEN` |
 | GitHub email: "scheduled workflow disabled" | Actions → dva → **Enable workflow** (GitHub pauses schedules in repos with no activity for 60 days; the daily state save normally counts as activity) |

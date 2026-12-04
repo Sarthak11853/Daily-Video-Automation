@@ -20,6 +20,36 @@ from .youtube import YouTube
 log = logging.getLogger(__name__)
 
 
+HINTS = [
+    ("youtube", "youtubeSignupRequired",
+     "The Google account you logged in with has no YouTube channel (often the channel is a separate 'Brand "
+     "Account'). Fix: re-do the YouTube login and pick the CHANNEL on Google's account chooser "
+     "(on the Mac: ./scripts/setup_cloud.sh --reauth)."),
+    ("youtube", "invalid_grant",
+     "The YouTube login expired or was revoked. Fix: on the Mac run ./scripts/setup_cloud.sh --reauth."),
+    ("youtube", "quotaExceeded", "YouTube's free daily upload quota is used up. It resets tomorrow."),
+    ("youtube", "uploadLimitExceeded", "YouTube's daily upload limit for your channel is reached. Try tomorrow."),
+    ("instagram", "Cannot parse access token",
+     "The Instagram token saved in GitHub is incomplete or the wrong kind. It must start with 'IGAA'. Fix: generate "
+     "a new token (developers.facebook.com → your app → Instagram → API setup with Instagram business login → "
+     "Generate token), then on github.com: repo Settings → Secrets and variables → Actions → "
+     "INSTAGRAM_ACCESS_TOKEN → Update, paste it with no spaces."),
+    ("instagram", "Error validating access token",
+     "The Instagram token expired. Generate a new one and update the INSTAGRAM_ACCESS_TOKEN secret on GitHub."),
+    ("instagram", "does not exist, cannot be loaded due to missing permissions",
+     "INSTAGRAM_USER_ID is wrong, or the token lacks the content_publish permission. Check both."),
+    ("instagram", "not configured", "Instagram keys are missing: add INSTAGRAM_ACCESS_TOKEN and INSTAGRAM_USER_ID."),
+    ("youtube", "not configured", "YouTube isn't connected yet: run ./scripts/setup_cloud.sh on the Mac."),
+]
+
+
+def explain(platform: str, error: str) -> str:
+    for plat, needle, hint in HINTS:
+        if plat == platform and needle.lower() in error.lower():
+            return hint
+    return ""
+
+
 class Publisher:
     def __init__(self, cfg, db: Database, youtube: YouTube | None = None, instagram: Instagram | None = None):
         self.cfg = cfg
@@ -42,10 +72,10 @@ class Publisher:
                 results[platform] = self._one(platform, video_id, v["video_sha256"], path, meta)
             except (ConfigError, DuplicateUpload, PublishError) as exc:
                 log.error("%s publish failed: %s", platform, exc)
-                results[platform] = {"status": "failed", "error": str(exc)}
+                results[platform] = {"status": "failed", "error": str(exc), "hint": explain(platform, str(exc))}
             except Exception as exc:  # noqa: BLE001
                 log.exception("%s publish crashed", platform)
-                results[platform] = {"status": "failed", "error": str(exc)}
+                results[platform] = {"status": "failed", "error": str(exc), "hint": explain(platform, str(exc))}
         ok = all(r.get("status") == "published" for r in results.values()) and results
         self.db.update_video(video_id, status="published" if ok else "approved")
         return results
@@ -75,9 +105,8 @@ class Publisher:
     def _youtube(self, pub, path: Path, meta: dict) -> dict:
         if not self.yt.configured():
             raise ConfigError("YouTube not configured (secrets/youtube_client_secret.json + `dva auth-youtube`)")
-        if pub["status"] == "uploading" and not pub["upload_session"]:
-            self.db.update_publication(pub["id"], status="unknown")
-            raise DuplicateUpload("youtube: crashed before the upload session was stored")
+        # "uploading" without a stored session = the upload never started (YouTube only creates a video once
+        # all bytes arrive), so retrying is safe; the channel check below is an extra safety net.
         finder = getattr(self.yt, "find_recent", None)
         if finder and not pub["upload_session"]:
             try:
@@ -91,14 +120,19 @@ class Publisher:
                                            published_at=utcnow())
                 return {"status": "published", "id": existing, "url": url, "note": "already on the channel"}
         self.db.update_publication(pub["id"], status="uploading")
+        started: list[str] = [pub["upload_session"]] if pub["upload_session"] else []
+
+        def on_session(s: str) -> None:
+            started.append(s)
+            self.db.update_publication(pub["id"], upload_session=s)
         try:
-            res = self.yt.upload(path, meta, session=pub["upload_session"],
-                                 on_session=lambda s: self.db.update_publication(pub["id"], upload_session=s))
-        except PublishError as exc:
+            res = self.yt.upload(path, meta, session=pub["upload_session"], on_session=on_session)
+        except Exception as exc:  # noqa: BLE001
             if "expired" in str(exc):
                 self.db.update_publication(pub["id"], status="unknown", error=str(exc))
-            else:
-                self.db.update_publication(pub["id"], status="failed", error=str(exc), upload_session=None)
+            elif not started or isinstance(exc, PublishError):
+                # nothing was uploaded (e.g. login problem): safe to retry later
+                self.db.update_publication(pub["id"], status="failed", error=str(exc)[:500], upload_session=None)
             raise
         vid = res["id"]
         url = f"https://www.youtube.com/shorts/{vid}"

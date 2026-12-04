@@ -112,6 +112,10 @@ class Config:
             except (OSError, subprocess.SubprocessError):
                 log.error("Could not read %s from macOS Keychain", service)
                 return None
+        # forgive common copy-paste mistakes: surrounding quotes, "Bearer " prefix, stray spaces/newlines
+        value = value.strip().strip('"').strip("'").strip()
+        if value.lower().startswith("bearer "):
+            value = value[7:].strip().strip('"').strip("'").strip()
         return value or None
 
     @property

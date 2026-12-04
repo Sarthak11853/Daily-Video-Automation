@@ -20,7 +20,8 @@ HELP = ("Send me your finished video (as a file) and I'll publish it with an aut
         "Type a caption with the video only if you want to use your own.\n\n"
         "/status – latest runs & pending videos\n/new – make today's topic/prompts now\n"
         "/pending – resend what's waiting for you\n/prompts <id> – resend prompts for a video\n"
-        "/skip <id> – drop a pending topic\n/metrics – performance summary\n/help – this message")
+        "/skip <id> – drop a pending topic\n/publish [id] – retry publishing (after fixing a login)\n"
+        "/metrics – performance summary\n/help – this message")
 ALLOWED = {"approve": ("awaiting_approval",), "reject": ("awaiting_approval", "awaiting_footage", "awaiting_caption"),
            "regen": ("awaiting_approval", "awaiting_footage"), "autocap": ("awaiting_caption",)}
 TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024
@@ -180,19 +181,10 @@ class ApprovalBot:
             from ..analytics.collector import report
             self.tg.send_message(report(self.db))
         elif cmd == "/pending":
-            rows = self.db.query("SELECT id, status FROM videos WHERE status IN "
-                                 "('awaiting_approval','awaiting_footage','awaiting_caption')")
-            if not rows:
-                self.tg.send_message("Nothing is waiting for you. 🎉")
-            for v in rows:
-                if v["status"] == "awaiting_footage":
-                    self.p.send_prompt_package(v["id"])
-                elif v["status"] == "awaiting_caption":
-                    from .telegram import Telegram
-                    self.tg.send_message(f"✍️ #{v['id']} is waiting for your caption. Send it as a text message.",
-                                         reply_markup=Telegram.caption_keyboard(v["id"]))
-                else:
-                    self.p.send_for_approval(v["id"])
+            self.tg.send_message(self.p.resend_pending())
+        elif cmd == "/publish":
+            self.tg.send_message("🚀 Trying to publish again…")
+            self._job(self.p.republish, arg)
         elif cmd == "/prompts" and arg:
             v = self.db.get_video(arg)
             if v and v["prompts_json"]:
